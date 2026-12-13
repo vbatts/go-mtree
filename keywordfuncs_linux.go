@@ -70,18 +70,7 @@ var (
 	}
 	xattrKeywordFunc = func(path string, info os.FileInfo, r io.Reader) ([]KeyVal, error) {
 		if hdr, ok := info.Sys().(*tar.Header); ok {
-			if len(hdr.PAXRecords) == 0 {
-				return nil, nil
-			}
-			klist := []KeyVal{}
-			for k, v := range hdr.PAXRecords {
-				encKey, err := govis.Vis(k, DefaultVisFlags)
-				if err != nil {
-					return nil, nil
-				}
-				klist = append(klist, KeyVal(fmt.Sprintf("xattr.%s=%s", encKey, base64.StdEncoding.EncodeToString([]byte(v)))))
-			}
-			return klist, nil
+			return tarXattrKeyVals(hdr)
 		}
 		if !info.Mode().IsRegular() && !info.Mode().IsDir() {
 			return nil, nil

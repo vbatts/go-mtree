@@ -65,6 +65,9 @@ var (
 		return nil, nil
 	}
 	xattrKeywordFunc = func(path string, info os.FileInfo, r io.Reader) ([]KeyVal, error) {
+		if hdr, ok := info.Sys().(*tar.Header); ok {
+			return tarXattrKeyVals(hdr)
+		}
 		return nil, nil
 	}
 )

@@ -2,10 +2,13 @@ package mtree
 
 import (
 	"archive/tar"
+	"encoding/base64"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sirupsen/logrus"
@@ -173,9 +176,11 @@ hdrloop:
 				if err != nil {
 					ts.setErr(err)
 				}
-				// for good measure, check that we actually get a value for a keyword
-				if len(kvs) > 0 && kvs[0] != "" {
-					e.Keywords = append(e.Keywords, kvs[0])
+				for _, kv := range kvs {
+					// for good measure, check that we actually get a value for a keyword
+					if kv != "" {
+						e.Keywords = append(e.Keywords, kv)
+					}
 				}
 
 				// don't forget to reset the reader
@@ -221,6 +226,29 @@ hdrloop:
 		tmpFile.Close()
 		os.Remove(tmpFile.Name())
 	}
+}
+
+// paxXattrPrefix is the prefix of the PAX records holding extended attributes.
+const paxXattrPrefix = "SCHILY.xattr."
+
+// tarXattrKeyVals returns the extended attributes of a tar entry, sorted by
+// name, in the same form as those of a file on disk. Other PAX records, like
+// those for long paths, are not attributes of the file.
+func tarXattrKeyVals(hdr *tar.Header) ([]KeyVal, error) {
+	var kvs []KeyVal
+	for _, record := range slices.Sorted(maps.Keys(hdr.PAXRecords)) {
+		name, ok := strings.CutPrefix(record, paxXattrPrefix)
+		if !ok {
+			continue
+		}
+		encName, err := govis.Vis(name, DefaultVisFlags)
+		if err != nil {
+			return nil, fmt.Errorf("encoding xattr name %q of %q: %w", name, hdr.Name, err)
+		}
+		value := base64.StdEncoding.EncodeToString([]byte(hdr.PAXRecords[record]))
+		kvs = append(kvs, KeyVal(fmt.Sprintf("xattr.%s=%s", encName, value)))
+	}
+	return kvs, nil
 }
 
 // populateTree creates a pseudo file tree hierarchy using an Entry's Parent and
