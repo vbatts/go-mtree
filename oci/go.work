@@ -1,0 +1,9 @@
+// Development of this module is against the go-mtree in the parent directory,
+// rather than the release in go.mod. This file is kept here and not at the top
+// of the repository, so that the go-mtree module keeps building from ./vendor.
+go 1.26.0
+
+use (
+	.
+	..
+)

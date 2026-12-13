@@ -174,6 +174,42 @@ cd $GOPATH/src/github.com/vbatts/go-mtree
 go build ./cmd/gomtree
 ```
 
+### The `oci` subcommand
+
+`gomtree oci` is provided by a separate executable, `gomtree-oci`.
+It is in its own Go module, under [`./oci`](./oci), so that its dependencies are not imposed on users of the library or of `gomtree`.
+
+```shell
+make build.oci
+```
+
+`gomtree oci <args>` runs the `gomtree-oci` that is in the same directory as `gomtree`, or else the first in `$PATH`, with the arguments unchanged.
+It can equally be run directly as `gomtree-oci <args>`.
+Building it needs Go 1.26 or later.
+
+`gomtree oci create` creates the specs of a container image, without unpacking it and without root.
+The image is either in a registry, or in an [OCI image layout](https://github.com/opencontainers/image-spec/blob/main/image-layout.md) on disk:
+
+```shell
+gomtree oci create -o ./specs registry.example/app:1.4
+gomtree oci create -o ./specs --platform linux/arm64 oci:./dir:1.4
+```
+
+The directory then has:
+
+- `rootfs.mtree.gz`, the root filesystem with all layers applied
+- `layer-0.mtree.gz` and so on, each layer as it is stored, with its whiteouts (`.wh.*`)
+- `rootfs.json` and `layers.json`, the manifests for storing these in a registry as artifacts that refer to the image
+
+For example, to check a directory against the image:
+
+```shell
+gunzip -k ./specs/rootfs.mtree.gz
+sudo gomtree validate -f ./specs/rootfs.mtree -p ./rootfs
+```
+
+For registries that need it, this uses the credentials stored by `docker login`.
+
 ### Build for many OS/Arch
 
 ```shell
