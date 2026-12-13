@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,4 +156,63 @@ func TestTarHardlinkChain(t *testing.T) {
 			assert.Equal(t, paths["a"], paths[link], link)
 		}
 	}
+}
+
+func TestReproducibleTar(t *testing.T) {
+	archive := layerTar(t, nil,
+		dirHdr("./"), dirHdr("dir/"), regHdr("dir/b"), regHdr("dir/a"), dirHdr("dir/sub/"),
+		regHdr("dir/sub/x"), dirHdr("a-dir/"), regHdr("with space"), regHdr("a.d"), regHdr("a"), linkHdr("link", "dir/a"))
+	reordered := layerTar(t, nil,
+		dirHdr("./"), regHdr("a"), dirHdr("a-dir/"), regHdr("a.d"), dirHdr("dir/"), dirHdr("dir/sub/"),
+		regHdr("dir/sub/x"), regHdr("dir/a"), linkHdr("link", "dir/a"), regHdr("dir/b"), regHdr("with space"))
+
+	opts := NewWalkOptionsFrom(layerKeywords).SetReproducible(true)
+	write := func(archive []byte) string {
+		var buf bytes.Buffer
+		_, err := readStreamer(t, opts.TarStreamer(bytes.NewReader(archive))).WriteTo(&buf)
+		require.NoError(t, err)
+		return buf.String()
+	}
+
+	spec := write(archive)
+	assert.Equal(t, spec, write(reordered))
+	assert.NotContains(t, spec, "user:")
+	assert.NotContains(t, spec, "machine:")
+	assert.NotContains(t, spec, "date:")
+	assert.Contains(t, spec, "keywords: type,mode")
+
+	var names []string
+	dh, err := ParseSpec(strings.NewReader(spec))
+	require.NoError(t, err)
+	for _, e := range dh.Entries {
+		if e.Type == RelativeType {
+			p, err := e.Path()
+			require.NoError(t, err)
+			names = append(names, p)
+		}
+	}
+	assert.Equal(t, []string{".", "a", "a.d", "link", "with space", "a-dir", "dir", "dir/a", "dir/b", "dir/sub", "dir/sub/x"}, names)
+
+	// opt-in
+	var buf bytes.Buffer
+	_, err = readStreamer(t, NewWalkOptionsFrom(layerKeywords).TarStreamer(bytes.NewReader(archive))).WriteTo(&buf)
+	require.NoError(t, err)
+	assert.Contains(t, buf.String(), "date:")
+}
+
+func TestReproducibleWalk(t *testing.T) {
+	dh, err := NewWalkOptions().SetReproducible(true).Walk("testdata/collection")
+	require.NoError(t, err)
+	var buf bytes.Buffer
+	_, err = dh.WriteTo(&buf)
+	require.NoError(t, err)
+	assert.NotContains(t, buf.String(), "date:")
+	assert.NotContains(t, buf.String(), "tree:")
+
+	// it is otherwise the same
+	regular, err := NewWalkOptions().Walk("testdata/collection")
+	require.NoError(t, err)
+	diff, err := Compare(dh, regular, nil)
+	require.NoError(t, err)
+	assert.Empty(t, diff)
 }

@@ -30,6 +30,10 @@ var defaultSetKeyVals = []KeyVal{"type=file", "nlink=1", "flags=none", "mode=066
 // * `keywords` are the set to collect from the walked paths. The recommended default list is DefaultKeywords.
 // * `fsEval` is the interface to use in evaluating files. If `nil`, then DefaultFsEval is used.
 func Walk(root string, excludes []ExcludeFunc, keywords []Keyword, fsEval FsEval) (*DirectoryHierarchy, error) {
+	return walkHierarchy(root, excludes, keywords, fsEval, false)
+}
+
+func walkHierarchy(root string, excludes []ExcludeFunc, keywords []Keyword, fsEval FsEval, reproducible bool) (*DirectoryHierarchy, error) {
 	if fsEval == nil {
 		fsEval = DefaultFsEval{}
 	}
@@ -40,9 +44,11 @@ func Walk(root string, excludes []ExcludeFunc, keywords []Keyword, fsEval FsEval
 	}
 	creator := dhCreator{DH: &DirectoryHierarchy{}, fs: fsEval}
 	// insert signature and metadata comments first (user, machine, tree, date)
-	for _, e := range signatureEntries(root) {
-		e.Pos = len(creator.DH.Entries)
-		creator.DH.Entries = append(creator.DH.Entries, e)
+	if !reproducible {
+		for _, e := range signatureEntries(root) {
+			e.Pos = len(creator.DH.Entries)
+			creator.DH.Entries = append(creator.DH.Entries, e)
+		}
 	}
 	// insert keyword metadata next
 	for _, e := range keywordEntries(keywords) {

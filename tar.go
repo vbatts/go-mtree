@@ -31,6 +31,10 @@ var tarDefaultSetKeywords = []KeyVal{
 // NewTarStreamer streams a tar archive and creates a file hierarchy based off
 // of the tar metadata headers
 func NewTarStreamer(r io.Reader, excludes []ExcludeFunc, keywords []Keyword) Streamer {
+	return newTarStreamer(r, excludes, keywords, false)
+}
+
+func newTarStreamer(r io.Reader, excludes []ExcludeFunc, keywords []Keyword, reproducible bool) Streamer {
 	pR, pW := io.Pipe()
 	ts := &tarStream{
 		pipeReader: pR,
@@ -42,6 +46,8 @@ func NewTarStreamer(r io.Reader, excludes []ExcludeFunc, keywords []Keyword) Str
 		hardlinks:  map[string][]string{},
 		linkBases:  map[string]string{},
 		excludes:   excludes,
+
+		reproducible: reproducible,
 	}
 
 	go ts.readHeaders()
@@ -60,6 +66,8 @@ type tarStream struct {
 	keywords   []Keyword
 	excludes   []ExcludeFunc
 	err        error
+
+	reproducible bool // see WalkOptions.SetReproducible
 }
 
 func (ts *tarStream) readHeaders() {
@@ -90,9 +98,11 @@ func (ts *tarStream) readHeaders() {
 		Keywords: []KeyVal{"type=dir"},
 	}
 	// insert signature and metadata comments first (user, machine, tree, date)
-	for _, e := range signatureEntries("<user specified tar archive>") {
-		e.Pos = len(ts.creator.DH.Entries)
-		ts.creator.DH.Entries = append(ts.creator.DH.Entries, e)
+	if !ts.reproducible {
+		for _, e := range signatureEntries("<user specified tar archive>") {
+			e.Pos = len(ts.creator.DH.Entries)
+			ts.creator.DH.Entries = append(ts.creator.DH.Entries, e)
+		}
 	}
 	// insert keyword metadata next
 	for _, e := range keywordEntries(ts.keywords) {
@@ -337,6 +347,24 @@ func populateTree(root, e *Entry, hdr *tar.Header) error {
 	return nil
 }
 
+// sortTree sorts the children of each directory by name, with the directories
+// last, as Walk does.
+func sortTree(root *Entry) {
+	slices.SortStableFunc(root.Children, func(a, b *Entry) int {
+		// Prev is only set for directories
+		if aDir, bDir := a.Prev != nil, b.Prev != nil; aDir != bDir {
+			if aDir {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	for _, c := range root.Children {
+		sortTree(c)
+	}
+}
+
 // After constructing a pseudo file hierarchy tree, we want to "flatten" this
 // tree by putting the Entries into a slice with appropriate positioning.
 //
@@ -475,6 +503,9 @@ func (ts *tarStream) Hierarchy() (*DirectoryHierarchy, error) {
 		return nil, fmt.Errorf("root Entry not found, nothing to flatten")
 	}
 	resolveHardlinks(ts.root, ts.hardlinks, InKeywordSlice(Keyword("nlink"), ts.keywords))
+	if ts.reproducible {
+		sortTree(ts.root)
+	}
 	flatten(ts.root, &ts.creator, ts.keywords)
 	return ts.creator.DH, nil
 }

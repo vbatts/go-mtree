@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/user"
+	"slices"
 	"syscall"
 
 	"github.com/vbatts/go-mtree/pkg/govis"
@@ -80,6 +81,7 @@ var (
 		if err != nil {
 			return nil, nil
 		}
+		slices.Sort(xlist) // the filesystem has them in any order
 		klist := make([]KeyVal, len(xlist))
 		for i := range xlist {
 			data, err := xattr.Get(path, xlist[i])

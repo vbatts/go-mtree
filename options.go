@@ -1,6 +1,9 @@
 package mtree
 
-import "slices"
+import (
+	"io"
+	"slices"
+)
 
 // WalkOptions configures the creation or validation of a DirectoryHierarchy.
 // The zero value is not useful; use NewWalkOptions to obtain a properly
@@ -16,6 +19,8 @@ type WalkOptions struct {
 	keywords []Keyword
 	excludes []ExcludeFunc
 	fsEval   FsEval
+
+	reproducible bool
 }
 
 // NewWalkOptions returns a WalkOptions initialised with DefaultKeywords and no
@@ -83,6 +88,17 @@ func (o *WalkOptions) SetFsEval(fsEval FsEval) *WalkOptions {
 	return o
 }
 
+// SetReproducible sets whether the same input always results in an identical
+// spec, for example to refer to the spec by its digest.
+//
+// The header comments for the user, machine, tree and date are left out, and the
+// entries of an archive are sorted rather than in an order that depends on that
+// of the archive. The order of the keywords remains the one they are given in.
+func (o *WalkOptions) SetReproducible(reproducible bool) *WalkOptions {
+	o.reproducible = reproducible
+	return o
+}
+
 // Keywords returns a copy of the current keyword set.
 func (o *WalkOptions) Keywords() []Keyword {
 	return slices.Clone(o.keywords)
@@ -94,9 +110,19 @@ func (o *WalkOptions) Excludes() []ExcludeFunc {
 }
 
 // Walk creates a DirectoryHierarchy rooted at root using these options.
-// It is equivalent to calling mtree.Walk(root, excludes, keywords, fsEval).
+// Unless SetReproducible is used, it is equivalent to calling
+// mtree.Walk(root, excludes, keywords, fsEval).
 func (o *WalkOptions) Walk(root string) (*DirectoryHierarchy, error) {
-	return Walk(root, o.excludes, o.keywords, o.fsEval)
+	return walkHierarchy(root, o.excludes, o.keywords, o.fsEval, o.reproducible)
+}
+
+// TarStreamer creates a DirectoryHierarchy from a tar archive using these
+// options. Unless SetReproducible is used, it is equivalent to calling
+// mtree.NewTarStreamer(r, excludes, keywords).
+//
+// The FsEval does not apply to archives.
+func (o *WalkOptions) TarStreamer(r io.Reader) Streamer {
+	return newTarStreamer(r, o.Excludes(), o.Keywords(), o.reproducible)
 }
 
 // Check validates root against dh using these options. It is equivalent to
