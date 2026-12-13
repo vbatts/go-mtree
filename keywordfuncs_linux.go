@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/user"
+	"slices"
 	"syscall"
 
 	"github.com/vbatts/go-mtree/pkg/govis"
@@ -70,18 +71,7 @@ var (
 	}
 	xattrKeywordFunc = func(path string, info os.FileInfo, r io.Reader) ([]KeyVal, error) {
 		if hdr, ok := info.Sys().(*tar.Header); ok {
-			if len(hdr.PAXRecords) == 0 {
-				return nil, nil
-			}
-			klist := []KeyVal{}
-			for k, v := range hdr.PAXRecords {
-				encKey, err := govis.Vis(k, DefaultVisFlags)
-				if err != nil {
-					return nil, nil
-				}
-				klist = append(klist, KeyVal(fmt.Sprintf("xattr.%s=%s", encKey, base64.StdEncoding.EncodeToString([]byte(v)))))
-			}
-			return klist, nil
+			return tarXattrKeyVals(hdr)
 		}
 		if !info.Mode().IsRegular() && !info.Mode().IsDir() {
 			return nil, nil
@@ -91,6 +81,7 @@ var (
 		if err != nil {
 			return nil, nil
 		}
+		slices.Sort(xlist) // the filesystem has them in any order
 		klist := make([]KeyVal, len(xlist))
 		for i := range xlist {
 			data, err := xattr.Get(path, xlist[i])

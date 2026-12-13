@@ -2,10 +2,14 @@ package mtree
 
 import (
 	"archive/tar"
+	"encoding/base64"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sirupsen/logrus"
@@ -27,6 +31,10 @@ var tarDefaultSetKeywords = []KeyVal{
 // NewTarStreamer streams a tar archive and creates a file hierarchy based off
 // of the tar metadata headers
 func NewTarStreamer(r io.Reader, excludes []ExcludeFunc, keywords []Keyword) Streamer {
+	return newTarStreamer(r, excludes, keywords, false)
+}
+
+func newTarStreamer(r io.Reader, excludes []ExcludeFunc, keywords []Keyword, reproducible bool) Streamer {
 	pR, pW := io.Pipe()
 	ts := &tarStream{
 		pipeReader: pR,
@@ -36,7 +44,11 @@ func NewTarStreamer(r io.Reader, excludes []ExcludeFunc, keywords []Keyword) Str
 		tarReader:  tar.NewReader(pR),
 		keywords:   keywords,
 		hardlinks:  map[string][]string{},
+		linkBases:  map[string]string{},
 		excludes:   excludes,
+		done:       make(chan struct{}),
+
+		reproducible: reproducible,
 	}
 
 	go ts.readHeaders()
@@ -45,7 +57,8 @@ func NewTarStreamer(r io.Reader, excludes []ExcludeFunc, keywords []Keyword) Str
 
 type tarStream struct {
 	root       *Entry
-	hardlinks  map[string][]string
+	hardlinks  map[string][]string // base file to the hardlinks to it
+	linkBases  map[string]string   // hardlink to its base file
 	creator    dhCreator
 	pipeReader *io.PipeReader
 	pipeWriter *io.PipeWriter
@@ -54,9 +67,17 @@ type tarStream struct {
 	keywords   []Keyword
 	excludes   []ExcludeFunc
 	err        error
+
+	done    chan struct{} // closed once readHeaders is done
+	readErr error         // why readHeaders ended, only to be used after done
+
+	reproducible bool // see WalkOptions.SetReproducible
 }
 
 func (ts *tarStream) readHeaders() {
+	defer close(ts.done)
+	defer ts.pipeReader.Close()
+
 	// remove "time" keyword
 	notimekws := []Keyword{}
 	for _, kw := range ts.keywords {
@@ -84,9 +105,11 @@ func (ts *tarStream) readHeaders() {
 		Keywords: []KeyVal{"type=dir"},
 	}
 	// insert signature and metadata comments first (user, machine, tree, date)
-	for _, e := range signatureEntries("<user specified tar archive>") {
-		e.Pos = len(ts.creator.DH.Entries)
-		ts.creator.DH.Entries = append(ts.creator.DH.Entries, e)
+	if !ts.reproducible {
+		for _, e := range signatureEntries("<user specified tar archive>") {
+			e.Pos = len(ts.creator.DH.Entries)
+			ts.creator.DH.Entries = append(ts.creator.DH.Entries, e)
+		}
 	}
 	// insert keyword metadata next
 	for _, e := range keywordEntries(ts.keywords) {
@@ -97,7 +120,7 @@ hdrloop:
 	for {
 		hdr, err := ts.tarReader.Next()
 		if err != nil {
-			ts.pipeReader.CloseWithError(err)
+			ts.stop(err)
 			return
 		}
 
@@ -112,20 +135,20 @@ hdrloop:
 		// ts.tarReader is not enough.
 		tmpFile, err := os.CreateTemp("", "ts.payload.")
 		if err != nil {
-			ts.pipeReader.CloseWithError(err)
+			ts.stop(err)
 			return
 		}
 		// for good measure
 		if err := tmpFile.Chmod(0600); err != nil {
 			tmpFile.Close()
 			os.Remove(tmpFile.Name())
-			ts.pipeReader.CloseWithError(err)
+			ts.stop(err)
 			return
 		}
 		if _, err := io.Copy(tmpFile, ts.tarReader); err != nil {
 			tmpFile.Close()
 			os.Remove(tmpFile.Name())
-			ts.pipeReader.CloseWithError(err)
+			ts.stop(err)
 			return
 		}
 		// Alright, it's either file or directory
@@ -133,13 +156,16 @@ hdrloop:
 		if err != nil {
 			tmpFile.Close()
 			os.Remove(tmpFile.Name())
-			ts.pipeReader.CloseWithError(err)
+			ts.stop(err)
 			return
 		}
 		e := Entry{
 			Name: encodedName,
 			Type: RelativeType,
 		}
+
+		// A path can be repeated, in which case the last one counts.
+		ts.forgetHardlink(tarEntryPath(hdr.Name))
 
 		// Keep track of which files are hardlinks so we can resolve them later
 		if hdr.Typeflag == tar.TypeLink {
@@ -154,11 +180,13 @@ hdrloop:
 				logrus.Warn(err)
 				break // XXX is breaking an okay thing to do here?
 			}
-			if _, ok := ts.hardlinks[linkname]; !ok {
-				ts.hardlinks[linkname] = []string{hdr.Name}
-			} else {
-				ts.hardlinks[linkname] = append(ts.hardlinks[linkname], hdr.Name)
+			base, name := tarEntryPath(linkname), tarEntryPath(hdr.Name)
+			// the target may itself be a hardlink
+			if b, ok := ts.linkBases[base]; ok {
+				base = b
 			}
+			ts.linkBases[name] = base
+			ts.hardlinks[base] = append(ts.hardlinks[base], name)
 		}
 
 		// now collect keywords on the file
@@ -173,16 +201,18 @@ hdrloop:
 				if err != nil {
 					ts.setErr(err)
 				}
-				// for good measure, check that we actually get a value for a keyword
-				if len(kvs) > 0 && kvs[0] != "" {
-					e.Keywords = append(e.Keywords, kvs[0])
+				for _, kv := range kvs {
+					// for good measure, check that we actually get a value for a keyword
+					if kv != "" {
+						e.Keywords = append(e.Keywords, kv)
+					}
 				}
 
 				// don't forget to reset the reader
 				if _, err := tmpFile.Seek(0, 0); err != nil {
 					tmpFile.Close()
 					os.Remove(tmpFile.Name())
-					ts.pipeReader.CloseWithError(err)
+					ts.stop(err)
 					return
 				}
 			}
@@ -208,7 +238,8 @@ hdrloop:
 					if _, err := tmpFile.Seek(0, 0); err != nil {
 						tmpFile.Close()
 						os.Remove(tmpFile.Name())
-						ts.pipeReader.CloseWithError(err)
+						ts.stop(err)
+						return
 					}
 				}
 			}
@@ -221,6 +252,62 @@ hdrloop:
 		tmpFile.Close()
 		os.Remove(tmpFile.Name())
 	}
+}
+
+// stop records why reading the archive has ended, and has any further writes to
+// the pipe return it.
+func (ts *tarStream) stop(err error) {
+	ts.readErr = err
+	ts.pipeReader.CloseWithError(err)
+}
+
+func (ts *tarStream) forgetHardlink(name string) {
+	base, ok := ts.linkBases[name]
+	if !ok {
+		return
+	}
+	delete(ts.linkBases, name)
+	ts.hardlinks[base] = slices.DeleteFunc(ts.hardlinks[base], func(link string) bool {
+		return link == name
+	})
+	if len(ts.hardlinks[base]) == 0 {
+		delete(ts.hardlinks, base)
+	}
+}
+
+// paxXattrPrefix is the prefix of the PAX records holding extended attributes.
+const paxXattrPrefix = "SCHILY.xattr."
+
+// tarXattrKeyVals returns the extended attributes of a tar entry, sorted by
+// name, in the same form as those of a file on disk. Other PAX records, like
+// those for long paths, are not attributes of the file.
+func tarXattrKeyVals(hdr *tar.Header) ([]KeyVal, error) {
+	var kvs []KeyVal
+	for _, record := range slices.Sorted(maps.Keys(hdr.PAXRecords)) {
+		name, ok := strings.CutPrefix(record, paxXattrPrefix)
+		if !ok {
+			continue
+		}
+		encName, err := govis.Vis(name, DefaultVisFlags)
+		if err != nil {
+			return nil, fmt.Errorf("encoding xattr name %q of %q: %w", name, hdr.Name, err)
+		}
+		value := base64.StdEncoding.EncodeToString([]byte(hdr.PAXRecords[record]))
+		kvs = append(kvs, KeyVal(fmt.Sprintf("xattr.%s=%s", encName, value)))
+	}
+	return kvs, nil
+}
+
+// tarEntryPath returns the clean path of a tar entry relative to the root of the
+// archive, so "./a", "/a" and "a" are all "a". The root itself is ".".
+func tarEntryPath(name string) string {
+	return path.Clean(strings.TrimPrefix(path.Clean("/"+name), "/"))
+}
+
+func removeChild(parent *Entry, name string) {
+	parent.Children = slices.DeleteFunc(parent.Children, func(c *Entry) bool {
+		return c.Name == name
+	})
 }
 
 // populateTree creates a pseudo file tree hierarchy using an Entry's Parent and
@@ -239,15 +326,20 @@ func populateTree(root, e *Entry, hdr *tar.Header) error {
 		return fmt.Errorf("root needs to be an Entry associated with a directory")
 	}
 	isDir := hdr.FileInfo().IsDir()
-	wd := filepath.Clean(hdr.Name)
+	wd := tarEntryPath(hdr.Name)
 	if !isDir {
 		// directory up until the actual file
-		wd = filepath.Dir(wd)
+		wd = path.Dir(wd)
 		if wd == "." {
+			removeChild(root, e.Name)
 			root.Children = append([]*Entry{e}, root.Children...)
 			e.Parent = root
 			return nil
 		}
+	} else if wd == "." {
+		root.Keywords = e.Keywords
+		root.Set = e.Set
+		return nil
 	}
 	dirNames := strings.Split(wd, "/")
 	parent := root
@@ -256,7 +348,13 @@ func populateTree(root, e *Entry, hdr *tar.Header) error {
 		if err != nil {
 			return err
 		}
-		if node := parent.Descend(encoded); node == nil {
+		node := parent.Descend(encoded)
+		if node != nil && node.Prev == nil {
+			// Prev is only set for directories, so this replaces a file.
+			removeChild(parent, encoded)
+			node = nil
+		}
+		if node == nil {
 			// Entry for directory doesn't exist in tree relative to root.
 			// We don't know if this directory is an actual tar header (because a
 			// user could have just specified a path to a deep file), so we must
@@ -284,6 +382,7 @@ func populateTree(root, e *Entry, hdr *tar.Header) error {
 		}
 	}
 	if !isDir {
+		removeChild(parent, e.Name)
 		parent.Children = append([]*Entry{e}, parent.Children...)
 		e.Parent = parent
 	} else {
@@ -292,6 +391,24 @@ func populateTree(root, e *Entry, hdr *tar.Header) error {
 		parent.Set = e.Set
 	}
 	return nil
+}
+
+// sortTree sorts the children of each directory by name, with the directories
+// last, as Walk does.
+func sortTree(root *Entry) {
+	slices.SortStableFunc(root.Children, func(a, b *Entry) int {
+		// Prev is only set for directories
+		if aDir, bDir := a.Prev != nil, b.Prev != nil; aDir != bDir {
+			if aDir {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	for _, c := range root.Children {
+		sortTree(c)
+	}
 }
 
 // After constructing a pseudo file hierarchy tree, we want to "flatten" this
@@ -415,7 +532,17 @@ func (ts *tarStream) setErr(err error) {
 }
 
 func (ts *tarStream) Read(p []byte) (n int, err error) {
-	return ts.teeReader.Read(p)
+	n, err = ts.teeReader.Read(p)
+	if err == io.EOF {
+		// Have readHeaders notice an archive that is cut short, rather than
+		// wait for more, and have the hierarchy be complete.
+		ts.pipeWriter.Close()
+		<-ts.done
+		if ts.readErr != nil && ts.readErr != io.EOF {
+			return n, fmt.Errorf("reading tar archive: %w", ts.readErr)
+		}
+	}
+	return n, err
 }
 
 func (ts *tarStream) Close() error {
@@ -432,6 +559,9 @@ func (ts *tarStream) Hierarchy() (*DirectoryHierarchy, error) {
 		return nil, fmt.Errorf("root Entry not found, nothing to flatten")
 	}
 	resolveHardlinks(ts.root, ts.hardlinks, InKeywordSlice(Keyword("nlink"), ts.keywords))
+	if ts.reproducible {
+		sortTree(ts.root)
+	}
 	flatten(ts.root, &ts.creator, ts.keywords)
 	return ts.creator.DH, nil
 }

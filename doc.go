@@ -6,7 +6,8 @@
 // A specification is represented by a [DirectoryHierarchy], which can come from:
 //
 //   - a filesystem tree, with [WalkOptions] or the lower-level [Walk]
-//   - a tar archive, with [NewTarStreamer]
+//   - a tar archive, with [WalkOptions.TarStreamer] or the lower-level
+//     [NewTarStreamer]
 //   - an existing mtree specification, with [ParseSpec]
 //   - plain code, with [NewHierarchy] and [DirectoryHierarchy.Add]
 //
