@@ -2,7 +2,8 @@
 BUILD := gomtree
 BUILDPATH := github.com/vbatts/go-mtree/cmd/gomtree
 CWD := $(shell pwd)
-SOURCE_FILES := $(shell find . -type f -name "*.go")
+# ./oci is a separate module, with its own targets
+SOURCE_FILES := $(shell find . -type f -name "*.go" ! -path './oci/*')
 CLEAN_FILES := *~
 TAGS :=
 ARCHES := linux,386 linux,amd64 linux,arm linux,arm64 linux,mips64 linux,riscv64 openbsd,amd64 windows,amd64 windows,arm64 darwin,amd64 darwin,arm64
@@ -28,7 +29,7 @@ CLEAN_FILES += .gocyclo
 test: .test
 
 CLEAN_FILES += .test .test.tags
-NO_VENDOR_DIR := $(shell find . -type f -name '*.go' ! -path './vendor*' ! -path './.git*' ! -path './.vscode*' -exec dirname "{}" \; | sort -u)
+NO_VENDOR_DIR := $(shell find . -type f -name '*.go' ! -path './vendor*' ! -path './.git*' ! -path './.vscode*' ! -path './oci/*' -exec dirname "{}" \; | sort -u)
 
 .test: $(SOURCE_FILES)
 	go test -v $(NO_VENDOR_DIR) && touch $@
@@ -71,6 +72,20 @@ build: $(BUILD)
 
 $(BUILD): $(SOURCE_FILES)
 	go build -ldflags="-X 'main.Version=$(shell git describe --always --dirty)'" -mod=vendor -o $(BUILD) $(BUILDPATH)
+
+# The oci module is not vendored, so this may need to download its dependencies.
+.PHONY: oci
+oci: build.oci test.oci
+
+CLEAN_FILES += gomtree-oci
+
+.PHONY: build.oci
+build.oci:
+	cd oci && go build -ldflags="-X 'main.Version=$(shell git describe --always --dirty)'" -o ../gomtree-oci ./cmd/gomtree-oci
+
+.PHONY: test.oci
+test.oci:
+	cd oci && go vet ./... && go test -v ./...
 
 install.tools:
 	@go install github.com/fatih/color@latest ; \

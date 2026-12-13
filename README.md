@@ -174,6 +174,18 @@ cd $GOPATH/src/github.com/vbatts/go-mtree
 go build ./cmd/gomtree
 ```
 
+### The `oci` subcommand
+
+`gomtree oci` is provided by a separate executable, `gomtree-oci`.
+It is in its own Go module, under [`./oci`](./oci), so that its dependencies are not imposed on users of the library or of `gomtree`.
+
+```shell
+make build.oci
+```
+
+`gomtree oci <args>` runs the `gomtree-oci` that is in the same directory as `gomtree`, or else the first in `$PATH`, with the arguments unchanged.
+It can equally be run directly as `gomtree-oci <args>`.
+
 ### Build for many OS/Arch
 
 ```shell

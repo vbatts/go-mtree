@@ -30,11 +30,17 @@ jobs:
         git add -N vendor/
         git diff --exit-code
 
+        (cd oci && go mod tidy)
+        git diff --exit-code
+
     - name: Build
       run: make build
 
     - name: Validation
       run: make validation
+
+    - name: OCI module
+      run: make oci
 
     - name: Build.Arches
       run: make build.arches

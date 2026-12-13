@@ -6,4 +6,5 @@
 .staticcheck
 .gocyclo
 /gomtree
+/gomtree-oci
 main
