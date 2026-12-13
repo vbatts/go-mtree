@@ -46,6 +46,7 @@ func newTarStreamer(r io.Reader, excludes []ExcludeFunc, keywords []Keyword, rep
 		hardlinks:  map[string][]string{},
 		linkBases:  map[string]string{},
 		excludes:   excludes,
+		done:       make(chan struct{}),
 
 		reproducible: reproducible,
 	}
@@ -67,10 +68,16 @@ type tarStream struct {
 	excludes   []ExcludeFunc
 	err        error
 
+	done    chan struct{} // closed once readHeaders is done
+	readErr error         // why readHeaders ended, only to be used after done
+
 	reproducible bool // see WalkOptions.SetReproducible
 }
 
 func (ts *tarStream) readHeaders() {
+	defer close(ts.done)
+	defer ts.pipeReader.Close()
+
 	// remove "time" keyword
 	notimekws := []Keyword{}
 	for _, kw := range ts.keywords {
@@ -113,7 +120,7 @@ hdrloop:
 	for {
 		hdr, err := ts.tarReader.Next()
 		if err != nil {
-			ts.pipeReader.CloseWithError(err)
+			ts.stop(err)
 			return
 		}
 
@@ -128,20 +135,20 @@ hdrloop:
 		// ts.tarReader is not enough.
 		tmpFile, err := os.CreateTemp("", "ts.payload.")
 		if err != nil {
-			ts.pipeReader.CloseWithError(err)
+			ts.stop(err)
 			return
 		}
 		// for good measure
 		if err := tmpFile.Chmod(0600); err != nil {
 			tmpFile.Close()
 			os.Remove(tmpFile.Name())
-			ts.pipeReader.CloseWithError(err)
+			ts.stop(err)
 			return
 		}
 		if _, err := io.Copy(tmpFile, ts.tarReader); err != nil {
 			tmpFile.Close()
 			os.Remove(tmpFile.Name())
-			ts.pipeReader.CloseWithError(err)
+			ts.stop(err)
 			return
 		}
 		// Alright, it's either file or directory
@@ -149,13 +156,16 @@ hdrloop:
 		if err != nil {
 			tmpFile.Close()
 			os.Remove(tmpFile.Name())
-			ts.pipeReader.CloseWithError(err)
+			ts.stop(err)
 			return
 		}
 		e := Entry{
 			Name: encodedName,
 			Type: RelativeType,
 		}
+
+		// A path can be repeated, in which case the last one counts.
+		ts.forgetHardlink(tarEntryPath(hdr.Name))
 
 		// Keep track of which files are hardlinks so we can resolve them later
 		if hdr.Typeflag == tar.TypeLink {
@@ -202,7 +212,7 @@ hdrloop:
 				if _, err := tmpFile.Seek(0, 0); err != nil {
 					tmpFile.Close()
 					os.Remove(tmpFile.Name())
-					ts.pipeReader.CloseWithError(err)
+					ts.stop(err)
 					return
 				}
 			}
@@ -228,7 +238,8 @@ hdrloop:
 					if _, err := tmpFile.Seek(0, 0); err != nil {
 						tmpFile.Close()
 						os.Remove(tmpFile.Name())
-						ts.pipeReader.CloseWithError(err)
+						ts.stop(err)
+						return
 					}
 				}
 			}
@@ -240,6 +251,27 @@ hdrloop:
 		}
 		tmpFile.Close()
 		os.Remove(tmpFile.Name())
+	}
+}
+
+// stop records why reading the archive has ended, and has any further writes to
+// the pipe return it.
+func (ts *tarStream) stop(err error) {
+	ts.readErr = err
+	ts.pipeReader.CloseWithError(err)
+}
+
+func (ts *tarStream) forgetHardlink(name string) {
+	base, ok := ts.linkBases[name]
+	if !ok {
+		return
+	}
+	delete(ts.linkBases, name)
+	ts.hardlinks[base] = slices.DeleteFunc(ts.hardlinks[base], func(link string) bool {
+		return link == name
+	})
+	if len(ts.hardlinks[base]) == 0 {
+		delete(ts.hardlinks, base)
 	}
 }
 
@@ -272,6 +304,12 @@ func tarEntryPath(name string) string {
 	return path.Clean(strings.TrimPrefix(path.Clean("/"+name), "/"))
 }
 
+func removeChild(parent *Entry, name string) {
+	parent.Children = slices.DeleteFunc(parent.Children, func(c *Entry) bool {
+		return c.Name == name
+	})
+}
+
 // populateTree creates a pseudo file tree hierarchy using an Entry's Parent and
 // Children fields. When examining the Entry e to insert in the tree, we
 // determine if the path to that Entry exists yet. If it does, insert it in the
@@ -293,6 +331,7 @@ func populateTree(root, e *Entry, hdr *tar.Header) error {
 		// directory up until the actual file
 		wd = path.Dir(wd)
 		if wd == "." {
+			removeChild(root, e.Name)
 			root.Children = append([]*Entry{e}, root.Children...)
 			e.Parent = root
 			return nil
@@ -309,7 +348,13 @@ func populateTree(root, e *Entry, hdr *tar.Header) error {
 		if err != nil {
 			return err
 		}
-		if node := parent.Descend(encoded); node == nil {
+		node := parent.Descend(encoded)
+		if node != nil && node.Prev == nil {
+			// Prev is only set for directories, so this replaces a file.
+			removeChild(parent, encoded)
+			node = nil
+		}
+		if node == nil {
 			// Entry for directory doesn't exist in tree relative to root.
 			// We don't know if this directory is an actual tar header (because a
 			// user could have just specified a path to a deep file), so we must
@@ -337,6 +382,7 @@ func populateTree(root, e *Entry, hdr *tar.Header) error {
 		}
 	}
 	if !isDir {
+		removeChild(parent, e.Name)
 		parent.Children = append([]*Entry{e}, parent.Children...)
 		e.Parent = parent
 	} else {
@@ -486,7 +532,17 @@ func (ts *tarStream) setErr(err error) {
 }
 
 func (ts *tarStream) Read(p []byte) (n int, err error) {
-	return ts.teeReader.Read(p)
+	n, err = ts.teeReader.Read(p)
+	if err == io.EOF {
+		// Have readHeaders notice an archive that is cut short, rather than
+		// wait for more, and have the hierarchy be complete.
+		ts.pipeWriter.Close()
+		<-ts.done
+		if ts.readErr != nil && ts.readErr != io.EOF {
+			return n, fmt.Errorf("reading tar archive: %w", ts.readErr)
+		}
+	}
+	return n, err
 }
 
 func (ts *tarStream) Close() error {

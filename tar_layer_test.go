@@ -216,3 +216,58 @@ func TestReproducibleWalk(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, diff)
 }
+
+// An archive that is cut short must not pass for a smaller one.
+func TestTarTruncated(t *testing.T) {
+	archive := layerTar(t, nil, dirHdr("dir/"), regHdr("dir/one"), regHdr("dir/two"))
+	// without the two blocks that mark the end, which is not an error
+	noTrailer := archive[:len(archive)-1024]
+
+	dh := readStreamer(t, NewTarStreamer(bytes.NewReader(noTrailer), nil, layerKeywords))
+	assert.Len(t, keysByPath(t, dh), 4)
+
+	for name, cut := range map[string]int{"content": 512 - 2, "header": 512 + 100} {
+		t.Run(name, func(t *testing.T) {
+			str := NewTarStreamer(bytes.NewReader(noTrailer[:len(noTrailer)-cut]), nil, layerKeywords)
+			_, err := io.Copy(io.Discard, str)
+			assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		})
+	}
+}
+
+// When a path is repeated, extracting the archive leaves the last one.
+func TestTarRepeatedPath(t *testing.T) {
+	second := regHdr("f")
+	second.Mode = 0600
+
+	for _, tt := range []struct {
+		name     string
+		hdrs     []tar.Header
+		expected map[string][]string
+	}{
+		{"file", []tar.Header{regHdr("f"), second}, map[string][]string{
+			"f": {"type=file", "mode=0600"},
+		}},
+		{"file to directory", []tar.Header{regHdr("f"), dirHdr("f/"), regHdr("f/c")}, map[string][]string{
+			"f":   {"type=dir", "mode=0755"},
+			"f/c": {"type=file", "mode=0644"},
+		}},
+		{"directory to file", []tar.Header{dirHdr("f/"), regHdr("f/c"), second}, map[string][]string{
+			"f": {"type=file", "mode=0600"},
+		}},
+		{"hardlink to file", []tar.Header{regHdr("a"), linkHdr("f", "a"), second}, map[string][]string{
+			"a": {"type=file", "mode=0644"},
+			"f": {"type=file", "mode=0600"},
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dh := readStreamer(t, NewTarStreamer(bytes.NewReader(layerTar(t, nil, tt.hdrs...)), nil, []Keyword{"type", "mode"}))
+			paths := keysByPath(t, dh)
+			delete(paths, ".")
+			require.Len(t, paths, len(tt.expected))
+			for p, kvs := range tt.expected {
+				assert.ElementsMatch(t, kvs, paths[p], p)
+			}
+		})
+	}
+}
