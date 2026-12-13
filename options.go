@@ -85,12 +85,12 @@ func (o *WalkOptions) SetFsEval(fsEval FsEval) *WalkOptions {
 
 // Keywords returns a copy of the current keyword set.
 func (o *WalkOptions) Keywords() []Keyword {
-	return o.keywords[:]
+	return slices.Clone(o.keywords)
 }
 
 // Excludes returns a copy of the current exclude list.
 func (o *WalkOptions) Excludes() []ExcludeFunc {
-	return o.excludes[:]
+	return slices.Clone(o.excludes)
 }
 
 // Walk creates a DirectoryHierarchy rooted at root using these options.
@@ -99,8 +99,12 @@ func (o *WalkOptions) Walk(root string) (*DirectoryHierarchy, error) {
 	return Walk(root, o.excludes, o.keywords, o.fsEval)
 }
 
-// Check validates root against dh using these options.
-// It is equivalent to calling mtree.Check(root, dh, keywords, fsEval).
+// Check validates root against dh using these options. It is equivalent to
+// calling mtree.Check(root, dh, keywords, fsEval), except that the excludes are
+// also applied when walking root.
+//
+// Excludes do not filter dh, so a path that is excluded here but present in dh
+// is reported as Missing.
 func (o *WalkOptions) Check(root string, dh *DirectoryHierarchy) ([]InodeDelta, error) {
-	return Check(root, dh, o.keywords, o.fsEval)
+	return check(root, o.excludes, dh, o.keywords, o.fsEval)
 }

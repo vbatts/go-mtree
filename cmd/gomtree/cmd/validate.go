@@ -156,15 +156,12 @@ func validateAction(c *cli.Context) error {
 
 	// -bsd-keywords: filter to BSD-compatible keywords, warning about each dropped one.
 	if c.Bool("bsd-keywords") {
-		var bsdKws []mtree.Keyword
 		for _, k := range walkOpts.Keywords() {
-			if k.Bsd() {
-				bsdKws = append(bsdKws, k)
-			} else {
+			if !k.Bsd() {
+				walkOpts.RemoveKeywords(k)
 				fmt.Fprintf(os.Stderr, "INFO: ignoring %q as it is not an upstream keyword\n", k)
 			}
 		}
-		walkOpts.UseKeywords(bsdKws)
 	}
 
 	currentKeywords := walkOpts.Keywords()
@@ -235,7 +232,8 @@ func validateAction(c *cli.Context) error {
 	if specKeywords != nil {
 		// If the user hasn't explicitly changed the keyword set, use the spec's.
 		if c.String("use-keywords") == "" && c.String("add-keywords") == "" && c.String("remove-keywords") == "" {
-			walkOpts.UseKeywords(specKeywords)
+			// Not UseKeywords, which would add "type" even if the spec lacks it.
+			walkOpts.RemoveKeywords("all").AddKeywords(specKeywords...)
 			currentKeywords = walkOpts.Keywords()
 		}
 	}

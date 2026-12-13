@@ -151,3 +151,34 @@ func TestWalkOptions_Check(t *testing.T) {
 		}
 	}
 }
+
+func TestWalkOptions_Check_excludes(t *testing.T) {
+	o := NewWalkOptions().
+		UseKeywords([]Keyword{"type"}).
+		AddExclude(ExcludeNonDirectories)
+
+	dh, err := o.Walk("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deltas, err := o.Check("testdata", dh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deltas) != 0 {
+		t.Errorf("expected excluded files to be ignored, got %v", deltas)
+	}
+}
+
+func TestWalkOptions_accessorsReturnCopies(t *testing.T) {
+	o := NewWalkOptions().AddExclude(ExcludeNonDirectories)
+
+	o.Keywords()[0] = "bogus"
+	if InKeywordSlice("bogus", o.Keywords()) {
+		t.Error("modifying the result of Keywords() changed the options")
+	}
+	o.Excludes()[0] = nil
+	if o.Excludes()[0] == nil {
+		t.Error("modifying the result of Excludes() changed the options")
+	}
+}
