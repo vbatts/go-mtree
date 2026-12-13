@@ -222,7 +222,30 @@ Registries without the [referrers API](https://github.com/opencontainers/distrib
 If several clients push artifacts for the same image at the same time, then one can undo the change of another.
 `push` checks for this and tries again, but cannot rule it out.
 
-For registries that need it, both commands use the credentials stored by `docker login`.
+The other commands read these specs, so without the layers of the image:
+
+```shell
+# the whole spec, the entry for a path, or all that is below it
+gomtree oci show registry.example/app:1.4
+gomtree oci show registry.example/app:1.4 /etc/passwd
+gomtree oci show -r registry.example/app:1.4 /etc
+
+# which layers added, changed or removed a path
+gomtree oci history registry.example/app:1.4 /etc/passwd
+
+# the differences between two images, or between an image and a directory
+gomtree oci diff registry.example/app:1.4 registry.example/app:1.5
+sudo gomtree oci validate -p ./rootfs registry.example/app:1.4
+```
+
+If an image has no specs, and you cannot push these, then use `--create` to create them each time.
+The specs are only as trustworthy as whoever can push to the repository.
+
+`diff` and `validate` exit with 0 if there are no differences, 1 if there are, and 2 if there was an error.
+Unlike `gomtree validate`, missing and extra files count as differences.
+For the root filesystem of a running container, use `-x` to leave out what is mounted in it, such as `/proc`.
+
+For registries that need it, all of these use the credentials stored by `docker login`.
 
 ### Build for many OS/Arch
 

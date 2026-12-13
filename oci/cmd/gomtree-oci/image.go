@@ -14,11 +14,7 @@ import (
 
 // imageFlags are for the commands that create specs from an image.
 func imageFlags() []cli.Flag {
-	return []cli.Flag{
-		&cli.StringFlag{
-			Name:  "platform",
-			Usage: "Use the image for this platform, as `OS/ARCH[/VARIANT]` (default: the platform of the host)",
-		},
+	return append([]cli.Flag{
 		&cli.StringFlag{
 			Name:    "use-keywords",
 			Aliases: []string{"k"},
@@ -37,6 +33,16 @@ func imageFlags() []cli.Flag {
 		&cli.BoolFlag{
 			Name:  "layers-only",
 			Usage: "Only write the specs of the layers",
+		},
+	}, sourceFlags()...)
+}
+
+// sourceFlags are for all commands that read an image.
+func sourceFlags() []cli.Flag {
+	return []cli.Flag{
+		&cli.StringFlag{
+			Name:  "platform",
+			Usage: "Use the image for this platform, as `OS/ARCH[/VARIANT]` (default: the platform of the host)",
 		},
 		&cli.BoolFlag{
 			Name:  "plain-http",
@@ -65,11 +71,15 @@ func createOptions(c *cli.Context) (oci.CreateOptions, error) {
 
 // openImage opens the image that is the only argument.
 func openImage(c *cli.Context) (oci.Reference, oci.Store, *oci.Image, error) {
+	if c.NArg() != 1 {
+		return oci.Reference{}, nil, nil, errors.New("exactly one image is required, after all of the options")
+	}
+	return openNamedImage(c, c.Args().First())
+}
+
+func openNamedImage(c *cli.Context, name string) (oci.Reference, oci.Store, *oci.Image, error) {
 	fail := func(err error) (oci.Reference, oci.Store, *oci.Image, error) {
 		return oci.Reference{}, nil, nil, err
-	}
-	if c.NArg() != 1 {
-		return fail(errors.New("exactly one image is required, after all of the options"))
 	}
 	var platform *ocispec.Platform
 	if c.IsSet("platform") {
@@ -78,7 +88,7 @@ func openImage(c *cli.Context) (oci.Reference, oci.Store, *oci.Image, error) {
 			return fail(err)
 		}
 	}
-	ref, store, err := openStore(c, c.Args().First())
+	ref, store, err := openStore(c, name)
 	if err != nil {
 		return fail(err)
 	}
