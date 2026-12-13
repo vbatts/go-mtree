@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -39,6 +40,7 @@ func NewTarStreamer(r io.Reader, excludes []ExcludeFunc, keywords []Keyword) Str
 		tarReader:  tar.NewReader(pR),
 		keywords:   keywords,
 		hardlinks:  map[string][]string{},
+		linkBases:  map[string]string{},
 		excludes:   excludes,
 	}
 
@@ -48,7 +50,8 @@ func NewTarStreamer(r io.Reader, excludes []ExcludeFunc, keywords []Keyword) Str
 
 type tarStream struct {
 	root       *Entry
-	hardlinks  map[string][]string
+	hardlinks  map[string][]string // base file to the hardlinks to it
+	linkBases  map[string]string   // hardlink to its base file
 	creator    dhCreator
 	pipeReader *io.PipeReader
 	pipeWriter *io.PipeWriter
@@ -157,11 +160,13 @@ hdrloop:
 				logrus.Warn(err)
 				break // XXX is breaking an okay thing to do here?
 			}
-			if _, ok := ts.hardlinks[linkname]; !ok {
-				ts.hardlinks[linkname] = []string{hdr.Name}
-			} else {
-				ts.hardlinks[linkname] = append(ts.hardlinks[linkname], hdr.Name)
+			base, name := tarEntryPath(linkname), tarEntryPath(hdr.Name)
+			// the target may itself be a hardlink
+			if b, ok := ts.linkBases[base]; ok {
+				base = b
 			}
+			ts.linkBases[name] = base
+			ts.hardlinks[base] = append(ts.hardlinks[base], name)
 		}
 
 		// now collect keywords on the file
@@ -251,6 +256,12 @@ func tarXattrKeyVals(hdr *tar.Header) ([]KeyVal, error) {
 	return kvs, nil
 }
 
+// tarEntryPath returns the clean path of a tar entry relative to the root of the
+// archive, so "./a", "/a" and "a" are all "a". The root itself is ".".
+func tarEntryPath(name string) string {
+	return path.Clean(strings.TrimPrefix(path.Clean("/"+name), "/"))
+}
+
 // populateTree creates a pseudo file tree hierarchy using an Entry's Parent and
 // Children fields. When examining the Entry e to insert in the tree, we
 // determine if the path to that Entry exists yet. If it does, insert it in the
@@ -267,15 +278,19 @@ func populateTree(root, e *Entry, hdr *tar.Header) error {
 		return fmt.Errorf("root needs to be an Entry associated with a directory")
 	}
 	isDir := hdr.FileInfo().IsDir()
-	wd := filepath.Clean(hdr.Name)
+	wd := tarEntryPath(hdr.Name)
 	if !isDir {
 		// directory up until the actual file
-		wd = filepath.Dir(wd)
+		wd = path.Dir(wd)
 		if wd == "." {
 			root.Children = append([]*Entry{e}, root.Children...)
 			e.Parent = root
 			return nil
 		}
+	} else if wd == "." {
+		root.Keywords = e.Keywords
+		root.Set = e.Set
+		return nil
 	}
 	dirNames := strings.Split(wd, "/")
 	parent := root

@@ -104,3 +104,55 @@ func TestTarXattrs(t *testing.T) {
 		}, keysByPath(t, dh)["file"])
 	}
 }
+
+func TestTarRootEntry(t *testing.T) {
+	for _, name := range []string{"./", "/"} {
+		t.Run(name, func(t *testing.T) {
+			root := dirHdr(name)
+			root.Mode = 0700
+			root.Uid = 42
+			dh := readStreamer(t, NewTarStreamer(bytes.NewReader(layerTar(t, nil, root, regHdr("file"))), nil, layerKeywords))
+
+			paths := keysByPath(t, dh)
+			assert.Subset(t, paths["."], []string{"type=dir", "mode=0700", "uid=42"})
+			assert.Subset(t, paths["file"], []string{"type=file", "mode=0644", "uid=0"})
+		})
+	}
+}
+
+// However paths are written in the archive, they are relative to the root.
+func TestTarPathForms(t *testing.T) {
+	for _, prefix := range []string{"", "./", "/"} {
+		t.Run(prefix, func(t *testing.T) {
+			archive := layerTar(t, nil,
+				dirHdr(prefix+"etc/"),
+				regHdr(prefix+"etc/conf"),
+				regHdr(prefix+"top"),
+				regHdr(prefix+"implied/dir/file"),
+				linkHdr(prefix+"hardlink", prefix+"etc/conf"),
+			)
+			paths := keysByPath(t, readStreamer(t, NewTarStreamer(bytes.NewReader(archive), nil, layerKeywords)))
+
+			var names []string
+			for p := range paths {
+				names = append(names, p)
+			}
+			assert.ElementsMatch(t, []string{".", "etc", "etc/conf", "top", "implied", "implied/dir", "implied/dir/file", "hardlink"}, names)
+			assert.Equal(t, paths["etc/conf"], paths["hardlink"])
+		})
+	}
+}
+
+// A hardlink can be to a path that is itself a hardlink.
+func TestTarHardlinkChain(t *testing.T) {
+	archive := layerTar(t, nil, regHdr("a"), linkHdr("b", "a"), linkHdr("c", "./b"), linkHdr("d", "c"))
+	for range 10 {
+		dh := readStreamer(t, NewTarStreamer(bytes.NewReader(archive), nil, []Keyword{"type", "size", "nlink", "sha256digest"}))
+		paths := keysByPath(t, dh)
+		assert.Contains(t, paths["a"], "nlink=4")
+		assert.Contains(t, paths["a"], "size=1")
+		for _, link := range []string{"b", "c", "d"} {
+			assert.Equal(t, paths["a"], paths[link], link)
+		}
+	}
+}

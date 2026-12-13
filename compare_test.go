@@ -305,6 +305,8 @@ func TestCompareKeyDelta(t *testing.T) {
 //gocyclo:ignore
 func TestTarCompare(t *testing.T) {
 	dir := t.TempDir()
+	// the mode of "./" in the archive
+	require.NoError(t, os.Chmod(dir, 0700))
 
 	// Create a bunch of objects.
 	tmpfile := filepath.Join(dir, "tmpfile")
@@ -358,29 +360,10 @@ func TestTarCompare(t *testing.T) {
 	if len(diffs) > 0 {
 		actualFailure := false
 		for i, delta := range diffs {
-			// XXX: Tar generation is slightly broken, so we need to ignore some bugs.
-			if delta.Path() == "." && delta.Type() == Modified {
-				// FIXME: This is a known bug.
-				t.Logf("'.' is different in the tar -- this is a bug in the tar generation")
-
-				// The tar generation bug means that '.' is missing a bunch of keys.
-				allMissing := true
-				for _, keyDelta := range delta.Diff() {
-					if keyDelta.Type() != Missing {
-						allMissing = false
-					}
-				}
-				if !allMissing {
-					t.Errorf("'.' has changed in a way not consistent with known bugs")
-				}
-
-				continue
-			}
-
-			// XXX: Another bug.
+			// XXX: Tar generation is slightly broken, so we need to ignore a bug.
 			keys := delta.Diff()
 			if len(keys) == 1 && keys[0].Name() == "size" && keys[0].Type() == Missing {
-				// FIXME: Also a known bug with tar generation dropping size=.
+				// FIXME: This is a known bug with tar generation dropping size=.
 				t.Logf("'%s' is missing a size= keyword -- a bug in tar generation", delta.Path())
 
 				continue
