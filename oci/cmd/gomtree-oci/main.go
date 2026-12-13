@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"os"
+	"os/signal"
 
 	"github.com/sirupsen/logrus"
 	cli "github.com/urfave/cli/v2"
@@ -22,7 +24,13 @@ func main() {
 			Usage: "Output debug info to STDERR",
 		},
 	}
+	app.Commands = []*cli.Command{
+		newCreateCommand(),
+	}
 	app.Before = func(c *cli.Context) error {
+		// The info is for a single archive, where it is unusual for a hardlink to
+		// be to a file that is not in it.
+		logrus.SetLevel(logrus.WarnLevel)
 		// "gomtree --debug oci" sets DEBUG=1 in the environment.
 		if c.Bool("debug") || os.Getenv("DEBUG") == "1" {
 			logrus.SetLevel(logrus.DebugLevel)
@@ -30,7 +38,11 @@ func main() {
 		return nil
 	}
 
-	if err := app.Run(os.Args); err != nil {
+	// Clean up on the first interrupt, and exit right away on the second one.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	context.AfterFunc(ctx, stop)
+
+	if err := app.RunContext(ctx, os.Args); err != nil {
 		logrus.Fatal(err)
 	}
 }

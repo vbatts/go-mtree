@@ -27,15 +27,9 @@ type Layer struct {
 //
 // The spec is always the same for the same archive and keywords.
 func ReadLayer(r io.Reader, keywords []mtree.Keyword) (*mtree.DirectoryHierarchy, error) {
-	if keywords == nil || len(keywords) == 0 {
-		keywords = DefaultKeywords
-	}
-	// These are for recognizing hardlinks to a file in a lower layer, and
-	// directories that are only part of a path.
-	for _, required := range []mtree.Keyword{"type", "link", "mode"} {
-		if !slices.Contains(keywords, required) {
-			return nil, fmt.Errorf("keyword %q is required for the spec of a layer", required)
-		}
+	keywords, err := layerKeywords(keywords)
+	if err != nil {
+		return nil, err
 	}
 
 	str := mtree.NewWalkOptionsFrom(keywords).SetReproducible(true).TarStreamer(r)
@@ -48,4 +42,31 @@ func ReadLayer(r io.Reader, keywords []mtree.Keyword) (*mtree.DirectoryHierarchy
 		return nil, err
 	}
 	return str.Hierarchy()
+}
+
+// layerKeywords returns the keywords to use for a layer, without synonyms and
+// duplicates.
+func layerKeywords(keywords []mtree.Keyword) ([]mtree.Keyword, error) {
+	if keywords == nil || len(keywords) == 0 {
+		keywords = DefaultKeywords
+	}
+	var used []mtree.Keyword
+	for _, kw := range keywords {
+		kw = kw.Synonym()
+		// Otherwise it would be left out without notice.
+		if _, ok := mtree.KeywordFuncs[kw.Prefix()]; !ok {
+			return nil, fmt.Errorf("unknown keyword %q", kw)
+		}
+		if !slices.Contains(used, kw) {
+			used = append(used, kw)
+		}
+	}
+	// These are for recognizing hardlinks to a file in a lower layer, and
+	// directories that are only part of a path.
+	for _, required := range []mtree.Keyword{"type", "link", "mode"} {
+		if !slices.Contains(used, required) {
+			return nil, fmt.Errorf("keyword %q is required for the spec of a layer", required)
+		}
+	}
+	return used, nil
 }

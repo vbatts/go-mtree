@@ -30,18 +30,30 @@ jobs:
         git add -N vendor/
         git diff --exit-code
 
-        (cd oci && go mod tidy)
-        git diff --exit-code
-
     - name: Build
       run: make build
 
     - name: Validation
       run: make validation
 
-    - name: OCI module
-      run: make oci
-
     - name: Build.Arches
       run: make build.arches
 
+  # The oci module needs a newer Go than the main module.
+  oci:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v3
+
+    - name: Set up Go
+      uses: actions/setup-go@v3
+      with:
+        go-version: '1.26'
+
+    - name: Go Modules
+      run: |
+        (cd oci && go mod tidy)
+        git diff --exit-code
+
+    - name: OCI module
+      run: make oci
