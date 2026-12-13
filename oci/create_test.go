@@ -5,9 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -407,47 +404,6 @@ func TestLoadImagePlatform(t *testing.T) {
 	}
 }
 
-// serve serves the layout as the repository test/app, with basic
-// authentication if there is a password.
-func (l *testLayout) serve(password string) string {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, got, _ := r.BasicAuth(); got != password {
-			w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		kind, name, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v2/test/app/"), "/")
-		for _, desc := range l.index.Manifests {
-			if desc.Annotations[ocispec.AnnotationRefName] == name {
-				name = desc.Digest.String()
-			}
-		}
-		var data []byte
-		d, err := digest.Parse(name)
-		if err == nil {
-			data, err = os.ReadFile(l.path(d))
-		}
-		if err != nil {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		if kind == "manifests" {
-			var manifest struct {
-				MediaType string `json:"mediaType"`
-			}
-			assert.NoError(l.t, json.Unmarshal(data, &manifest))
-			w.Header().Set("Content-Type", manifest.MediaType)
-		}
-		w.Header().Set("Docker-Content-Digest", name)
-		w.Header().Set("Content-Length", fmt.Sprint(len(data)))
-		if r.Method != http.MethodHead {
-			_, _ = io.Copy(w, bytes.NewReader(data))
-		}
-	}))
-	l.t.Cleanup(srv.Close)
-	return strings.TrimPrefix(srv.URL, "http://")
-}
-
 func TestCreateFromRegistry(t *testing.T) {
 	l := newTestLayout(t)
 	desc := l.image("linux/amd64", testImageLayers(t), nil)
@@ -460,7 +416,7 @@ func TestCreateFromRegistry(t *testing.T) {
 	_, want, err := loadAndCreate(t, "oci:"+l.dir+":v1", amd64, OpenOptions{}, CreateOptions{})
 	require.NoError(t, err)
 
-	host := l.serve("")
+	host := l.serve(&testRegistry{})
 	none := OpenOptions{Credentials: credentials.NewMemoryStore()}
 	for _, name := range []string{":v1", "@" + desc.Digest.String()} {
 		_, got, err := loadAndCreate(t, host+"/test/app"+name, amd64, none, CreateOptions{})
@@ -470,7 +426,7 @@ func TestCreateFromRegistry(t *testing.T) {
 	_, _, err = loadAndCreate(t, host+"/test/app:v2", amd64, none, CreateOptions{})
 	assert.ErrorContains(t, err, "not found")
 
-	host = l.serve("secret")
+	host = l.serve(&testRegistry{password: "secret"})
 	_, _, err = loadAndCreate(t, host+"/test/app:v1", amd64, none, CreateOptions{})
 	assert.ErrorContains(t, err, "credential not found")
 	store := credentials.NewMemoryStore()

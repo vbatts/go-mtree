@@ -26,6 +26,7 @@ func main() {
 	}
 	app.Commands = []*cli.Command{
 		newCreateCommand(),
+		newPushCommand(),
 	}
 	app.Before = func(c *cli.Context) error {
 		// The info is for a single archive, where it is unusual for a hardlink to

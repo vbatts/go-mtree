@@ -51,7 +51,9 @@ func (c Compression) compress(data []byte) (compressed []byte, mediaType, ext st
 		}
 		return buf.Bytes(), gzipMediaTypeSuffix, ".gz", nil
 	case Zstd:
-		w, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
+		w, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1),
+			// For specs the result of this is smaller than that of the best level.
+			zstd.WithEncoderLevel(zstd.SpeedBetterCompression))
 		if err != nil {
 			return nil, "", "", err
 		}

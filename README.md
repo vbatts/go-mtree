@@ -208,7 +208,21 @@ gunzip -k ./specs/rootfs.mtree.gz
 sudo gomtree validate -f ./specs/rootfs.mtree -p ./rootfs
 ```
 
-For registries that need it, this uses the credentials stored by `docker login`.
+`gomtree oci push` creates the same specs, and stores them next to the image as two [artifacts](https://github.com/opencontainers/image-spec/blob/main/manifest.md#guidelines-for-artifact-usage) that refer to it.
+The image itself does not change.
+
+```shell
+gomtree oci push registry.example/app:1.4
+gomtree oci push --platform linux/arm64 registry.example/app:1.4
+```
+
+If the image already has specs with the same keywords then nothing is pushed, unless `--force` is used.
+
+Registries without the [referrers API](https://github.com/opencontainers/distribution-spec/blob/main/spec.md#listing-referrers) list the artifacts in a tag like `sha256-<digest of the image>`, which clients have to update.
+If several clients push artifacts for the same image at the same time, then one can undo the change of another.
+`push` checks for this and tries again, but cannot rule it out.
+
+For registries that need it, both commands use the credentials stored by `docker login`.
 
 ### Build for many OS/Arch
 
