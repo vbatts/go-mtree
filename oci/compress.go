@@ -13,6 +13,21 @@ import (
 )
 
 // Compression is how the specs in an artifact are compressed.
+//
+// The default is gzip, as it can be read everywhere and there is little to gain
+// from zstd: well over half of a compressed spec can be SHA-256 digests, which do
+// not compress. These are the sizes of the spec of the root filesystem with
+// DefaultKeywords, and the times to decompress it:
+//
+//	image                             none     gzip     zstd  zstd saves    gzip / zstd
+//	debian:testing                  549 KB   203 KB   199 KB          2%   2.2 / 0.5 ms
+//	catthehacker/ubuntu:act-22.04  4.34 MB  1.22 MB  1.10 MB         10%  13.5 / 2.8 ms
+//	nextcloud:35                   5.66 MB  1.93 MB  1.82 MB          5%  19.7 / 4.5 ms
+//
+// This was measured in December 2026 on linux/amd64 with v1.20.3 of
+// github.com/klauspost/compress, at the levels that are used here: the best one
+// for gzip, and the "better" one for zstd. The "best" one for zstd is slower, and
+// its output was larger for each of these.
 type Compression string
 
 // The kinds of Compression. The zero value is for the default, which is gzip.
