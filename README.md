@@ -241,6 +241,41 @@ sudo gomtree oci validate -p ./rootfs registry.example/app:1.4
 If an image has no specs, and you cannot push these, then use `--create` to create them each time.
 The specs are only as trustworthy as whoever can push to the repository.
 
+#### Keywords
+
+By default the specs have the keywords `type`, `mode`, `uid`, `gid`, `size`, `link`, `sha256digest` and `xattr`.
+Like with `gomtree validate`, `-K` adds keywords to these, `-R` removes them, and `-k` replaces all of them:
+
+```shell
+gomtree oci push -K sha1 -R xattr registry.example/app:1.4
+```
+
+`type`, `mode` and `link` cannot be removed, as the spec of the root filesystem depends on these.
+
+To have other defaults, put them in `gomtree/oci.json` in your configuration directory, which is `~/.config` on Linux unless `$XDG_CONFIG_HOME` is set:
+
+```json
+{
+  "add-keywords": ["sha1"],
+  "remove-keywords": ["xattr"]
+}
+```
+
+There can also be `use-keywords`. The options apply on top of this file.
+Use `gomtree oci --config FILE` or `$GOMTREE_OCI_CONFIG` for another file, for example with `sudo`, which can have another home directory.
+
+The file is only for creating specs, including with `--create`.
+`diff` and `validate` compare all keywords of the specs that they read, other than with `-k` or `-R`:
+
+```shell
+sudo gomtree oci validate -R xattr -p ./rootfs registry.example/app:1.4
+```
+
+An image can have several specs with different keywords.
+The one with the most is used, out of those that have all the keywords given with `-k` and `-K`.
+
+#### Exit codes and credentials
+
 `diff` and `validate` exit with 0 if there are no differences, 1 if there are, and 2 if there was an error.
 Unlike `gomtree validate`, missing and extra files count as differences.
 For the root filesystem of a running container, use `-x` to leave out what is mounted in it, such as `/proc`.

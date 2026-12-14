@@ -36,6 +36,11 @@ func main() {
 			Name:  "debug",
 			Usage: "Output debug info to STDERR",
 		},
+		&cli.StringFlag{
+			Name:    "config",
+			Usage:   "Read the default keywords from `FILE` (default: gomtree/oci.json in the configuration directory of the user, if it exists)",
+			EnvVars: []string{configEnv},
+		},
 	}
 	app.Commands = []*cli.Command{
 		newCreateCommand(),

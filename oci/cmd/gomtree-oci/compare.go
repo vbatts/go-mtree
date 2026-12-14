@@ -102,13 +102,22 @@ func checkFormat(c *cli.Context) error {
 	return nil
 }
 
+// compareFlags are for the commands that compare the keywords of specs.
+func compareFlags() []cli.Flag {
+	return append([]cli.Flag{
+		useKeywordsFlag("Compare only the specified (delimited by comma or space) keywords (default: all that the spec was created with)"),
+		removeKeywordsFlag("Do not compare the specified keywords"),
+		formatFlag(),
+	}, readFlags()...)
+}
+
 func newDiffCommand() *cli.Command {
 	return &cli.Command{
 		Name:        "diff",
 		Usage:       "Compare the root filesystems of two images",
 		ArgsUsage:   "<image> <image>",
 		Description: compareDescription,
-		Flags:       append([]cli.Flag{formatFlag()}, readFlags()...),
+		Flags:       compareFlags(),
 		Action: compareAction(func(c *cli.Context) error {
 			if c.NArg() != 2 {
 				return errors.New("two images are required, after all of the options")
@@ -124,11 +133,19 @@ func newDiffCommand() *cli.Command {
 			if err != nil {
 				return err
 			}
-			deltas, keywords, err := oci.CompareRootfs(a, b)
+			changes, err := keywordFlagValues(c)
 			if err != nil {
 				return err
 			}
-			for _, kw := range slices.Concat(a.Keywords(), b.Keywords()) {
+			selected, err := changes.apply(slices.Concat(a.Keywords(), b.Keywords()))
+			if err != nil {
+				return err
+			}
+			deltas, keywords, err := oci.CompareRootfs(a, b, selected...)
+			if err != nil {
+				return err
+			}
+			for _, kw := range selected {
 				if !slices.Contains(keywords, kw) {
 					logrus.Warnf("not comparing %s, as only one of the images has it in its spec", kw)
 				}
@@ -154,11 +171,6 @@ root filesystem, and its owners being right, usually requires root.`,
 				Usage:    "The `DIR` to compare",
 				Required: true,
 			},
-			&cli.StringFlag{
-				Name:    "use-keywords",
-				Aliases: []string{"k"},
-				Usage:   "Use only the specified (delimited by comma or space) keywords (default: all that the spec was created with)",
-			},
 			&cli.BoolFlag{
 				Name:    "ignore-extra",
 				Aliases: []string{"e"},
@@ -169,8 +181,7 @@ root filesystem, and its owners being right, usually requires root.`,
 				Aliases: []string{"x"},
 				Usage:   "Ignore other filesystems that are mounted in the directory, such as /proc of a container",
 			},
-			formatFlag(),
-		}, readFlags()...),
+		}, compareFlags()...),
 		Action: compareAction(func(c *cli.Context) error {
 			if c.NArg() != 1 {
 				return errors.New("exactly one image is required, after all of the options")
@@ -182,8 +193,16 @@ root filesystem, and its owners being right, usually requires root.`,
 			if err != nil {
 				return err
 			}
+			changes, err := keywordFlagValues(c)
+			if err != nil {
+				return err
+			}
+			keywords, err := changes.apply(rootfs.Keywords())
+			if err != nil {
+				return err
+			}
 			deltas, err := oci.CheckDir(c.String("path"), rootfs, oci.CheckOptions{
-				Keywords:      mtree.ToKeywords(strings.Fields(strings.ReplaceAll(c.String("use-keywords"), ",", " "))),
+				Keywords:      keywords,
 				IgnoreExtra:   c.Bool("ignore-extra"),
 				OneFileSystem: c.Bool("no-xdev"),
 			})

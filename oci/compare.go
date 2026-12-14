@@ -14,13 +14,15 @@ import (
 
 // CompareRootfs returns the differences between the root filesystems of two
 // images, sorted by path. Only the keywords that both artifacts were created
-// with are compared, and these are returned as well.
-func CompareRootfs(a, b *Artifact) ([]mtree.InodeDelta, []mtree.Keyword, error) {
+// with are compared, and these are returned as well. If any keywords are given
+// then others are not compared.
+func CompareRootfs(a, b *Artifact, only ...mtree.Keyword) ([]mtree.InodeDelta, []mtree.Keyword, error) {
 	keywords := slices.DeleteFunc(a.Keywords(), func(kw mtree.Keyword) bool {
-		return !slices.Contains(b.Keywords(), kw)
+		return !slices.Contains(b.Keywords(), kw) ||
+			len(only) > 0 && !slices.ContainsFunc(only, func(o mtree.Keyword) bool { return o.Synonym() == kw })
 	})
 	if len(keywords) == 0 {
-		return nil, nil, errors.New("the specs have no keywords in common")
+		return nil, nil, errors.New("the specs have no keywords in common to compare")
 	}
 	specA, err := a.Spec(0)
 	if err != nil {

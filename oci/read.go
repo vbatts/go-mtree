@@ -31,8 +31,9 @@ var ErrNoArtifact = errors.New("there are no mtree specs for the image")
 // ReadArtifact returns an artifact of an image with its Blobs. The artifactType
 // is either ArtifactTypeRootfs or ArtifactTypeLayers.
 //
-// If there are several then it is the one with the most keywords.
-func ReadArtifact(ctx context.Context, src Store, img *Image, artifactType string) (*Artifact, error) {
+// If there are several then it is the one with the most keywords. Those without
+// all of the required keywords are not used.
+func ReadArtifact(ctx context.Context, src Store, img *Image, artifactType string, required ...mtree.Keyword) (*Artifact, error) {
 	found, err := FindArtifacts(ctx, src, img, artifactType, nil)
 	if err != nil {
 		return nil, err
@@ -46,6 +47,14 @@ func ReadArtifact(ctx context.Context, src Store, img *Image, artifactType strin
 	})
 	if len(artifacts) == 0 {
 		return nil, ErrNoArtifact
+	}
+	artifacts = slices.DeleteFunc(artifacts, func(a *Artifact) bool {
+		return slices.ContainsFunc(required, func(kw mtree.Keyword) bool {
+			return !slices.Contains(a.Keywords(), kw.Synonym())
+		})
+	})
+	if len(artifacts) == 0 {
+		return nil, fmt.Errorf("%w with the keywords %s", ErrNoArtifact, strings.Join(mtree.FromKeywords(required), ","))
 	}
 	// The order of referrers can be different each time.
 	slices.SortFunc(artifacts, func(a, b *Artifact) int {
