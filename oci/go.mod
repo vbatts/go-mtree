@@ -9,7 +9,7 @@ require (
 	github.com/sirupsen/logrus v1.9.3
 	github.com/stretchr/testify v1.11.1
 	github.com/urfave/cli/v2 v2.27.7
-	github.com/vbatts/go-mtree v0.7.0
+	github.com/vbatts/go-mtree v0.8.0
 	golang.org/x/sync v0.25.0
 	oras.land/oras-go/v2 v2.7.1
 )
