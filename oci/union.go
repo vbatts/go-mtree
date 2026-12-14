@@ -60,32 +60,16 @@ func (SpecUnioner) Name() string { return "go-mtree/oci.SpecUnioner" }
 
 // Union implements Unioner.
 func (SpecUnioner) Union(ctx context.Context, layers []Layer) (*mtree.DirectoryHierarchy, error) {
-	u := union{root: newDir(nil, 0)}
-	var used []mtree.Keyword
-	for i, layer := range layers {
+	u := newUnion()
+	for _, layer := range layers {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if layer.Spec == nil {
-			return nil, fmt.Errorf("layer %d: no spec", i)
-		}
-		for _, kw := range layer.Spec.UsedKeywords() {
-			if kw == "nlink" {
-				// Links can be added and removed by any layer.
-				return nil, fmt.Errorf("layer %d: keyword %q is not supported", i, kw)
-			}
-			used = append(used, kw)
-		}
-		tree, err := specTree(layer.Spec)
-		if err != nil {
-			return nil, fmt.Errorf("layer %d: %w", i, err)
-		}
-		u.layer = i + 1 // 0 is what there is before any layer
-		if err := u.apply(tree); err != nil {
-			return nil, fmt.Errorf("layer %d: %w", i, err)
+		if err := u.add(layer.Spec); err != nil {
+			return nil, err
 		}
 	}
-	u.root.setImplied(used)
+	u.root.setImplied(u.used)
 	return u.root.hierarchy()
 }
 
@@ -195,7 +179,36 @@ func specTree(dh *mtree.DirectoryHierarchy) (*node, error) {
 
 type union struct {
 	root  *node
-	layer int
+	layer int             // the number of layers so far
+	used  []mtree.Keyword // in any of the layers
+}
+
+func newUnion() *union { return &union{root: newDir(nil, 0)} }
+
+// add applies the spec of the next layer.
+func (u *union) add(spec *mtree.DirectoryHierarchy) error {
+	i := u.layer
+	if spec == nil {
+		return fmt.Errorf("layer %d: no spec", i)
+	}
+	for _, kw := range spec.UsedKeywords() {
+		if kw == "nlink" {
+			// Links can be added and removed by any layer.
+			return fmt.Errorf("layer %d: keyword %q is not supported", i, kw)
+		}
+		if !slices.Contains(u.used, kw) {
+			u.used = append(u.used, kw)
+		}
+	}
+	tree, err := specTree(spec)
+	if err != nil {
+		return fmt.Errorf("layer %d: %w", i, err)
+	}
+	u.layer++ // a node of layer 0 is what there is before any layer
+	if err := u.apply(tree); err != nil {
+		return fmt.Errorf("layer %d: %w", i, err)
+	}
+	return nil
 }
 
 func (u *union) apply(tree *node) error {
@@ -225,7 +238,7 @@ func (u *union) resolveHardlinks(n *node, p string) error {
 		if err != nil {
 			return fmt.Errorf("hardlink %q: %w", p, err)
 		}
-		target := u.lookup(linkname)
+		_, target := u.lookup(linkname)
 		if target == nil || target.isDir() {
 			return fmt.Errorf("hardlink %q: target %q is not a file in this or a lower layer", p, linkname)
 		}
@@ -234,18 +247,18 @@ func (u *union) resolveHardlinks(n *node, p string) error {
 	return nil
 }
 
-// lookup finds a path. Symlinks are followed except for the last element, as
-// for the target of a hardlink.
-func (u *union) lookup(p string) *node {
+// lookup finds a path, and returns it without any symlinks. These are followed
+// except for the last element, as for the target of a hardlink or for lstat(2).
+func (u *union) lookup(p string) (string, *node) {
 	p = path.Clean("/" + p)
 	if p == "/" {
-		return u.root
+		return ".", u.root
 	}
-	dir, _ := u.followDir(path.Dir(p), false)
+	dir, dirPath, _ := u.followDir(path.Dir(p), false)
 	if dir == nil {
-		return nil
+		return "", nil
 	}
-	return dir.children[path.Base(p)]
+	return path.Join(dirPath, path.Base(p)), dir.children[path.Base(p)]
 }
 
 var errSymlinkLoop = errors.New("too many levels of symbolic links")
@@ -253,10 +266,11 @@ var errSymlinkLoop = errors.New("too many levels of symbolic links")
 // followDir finds the directory that an absolute path leads to, with symlinks
 // followed within the root. If create is set then directories that do not exist
 // are created, in the place of a file if need be. Otherwise it returns nil for
-// these.
-func (u *union) followDir(p string, create bool) (*node, error) {
+// these. The path that is returned has no symlinks, and is relative to the root.
+func (u *union) followDir(p string, create bool) (*node, string, error) {
 	todo := strings.Split(p, "/")
 	stack := []*node{u.root}
+	names := []string{"."}
 	links := 0
 	for len(todo) > 0 {
 		name := todo[0]
@@ -267,35 +281,35 @@ func (u *union) followDir(p string, create bool) (*node, error) {
 			continue
 		case "..":
 			if len(stack) > 1 {
-				stack = stack[:len(stack)-1]
+				stack, names = stack[:len(stack)-1], names[:len(names)-1]
 			}
 			continue
 		}
 		next := dir.children[name]
 		if next != nil && next.isSymlink() {
 			if links++; links > maxSymlinks {
-				return nil, errSymlinkLoop
+				return nil, "", errSymlinkLoop
 			}
 			target, err := next.link()
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			if path.IsAbs(target) {
-				stack = stack[:1]
+				stack, names = stack[:1], names[:1]
 			}
 			todo = append(strings.Split(target, "/"), todo...)
 			continue
 		}
 		if next == nil || !next.isDir() {
 			if !create {
-				return nil, nil
+				return nil, "", nil
 			}
 			next = newDir(nil, u.layer)
 			dir.children[name] = next
 		}
-		stack = append(stack, next)
+		stack, names = append(stack, next), append(names, name)
 	}
-	return stack[len(stack)-1], nil
+	return stack[len(stack)-1], path.Join(names...), nil
 }
 
 // applyDir applies the directory from of a layer to the directory to, both of
@@ -330,7 +344,7 @@ func (u *union) applyDir(to, from *node, p string) {
 		case existing != nil && existing.isDir():
 			u.applyDir(existing, c, p)
 		case existing != nil && existing.isSymlink() && c.implied:
-			target, err := u.followDir("/"+p, true)
+			target, _, err := u.followDir("/"+p, true)
 			if err != nil {
 				// It leads nowhere, so there is only the path itself.
 				target = newDir(nil, u.layer)
@@ -372,5 +386,15 @@ func (n *node) setImplied(used []mtree.Keyword) {
 	}
 	for _, c := range n.children {
 		c.setImplied(used)
+	}
+}
+
+// walk calls fn for the node and then for all below it, unless fn returns false.
+func (n *node) walk(p string, fn func(p string, n *node) bool) {
+	if !fn(p, n) {
+		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(n.children)) {
+		n.children[name].walk(path.Join(p, name), fn)
 	}
 }

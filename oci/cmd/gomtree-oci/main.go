@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"runtime/debug"
 
 	"github.com/sirupsen/logrus"
 	cli "github.com/urfave/cli/v2"
@@ -12,10 +13,22 @@ import (
 // Version is set at build time.
 var Version string
 
+// version returns the Version, or that of the module if it was built with
+// "go install". It is also recorded in the artifacts.
+func version() string {
+	if Version != "" {
+		return Version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "(devel)"
+}
+
 func main() {
 	app := cli.NewApp()
 	app.Name = "gomtree-oci"
-	app.Version = Version
+	app.Version = version()
 	app.Usage = "work with mtree specs of OCI images"
 	app.Description = `This can be run directly, or as "gomtree oci".`
 	app.Flags = []cli.Flag{
@@ -27,6 +40,10 @@ func main() {
 	app.Commands = []*cli.Command{
 		newCreateCommand(),
 		newPushCommand(),
+		newShowCommand(),
+		newHistoryCommand(),
+		newDiffCommand(),
+		newValidateCommand(),
 	}
 	app.Before = func(c *cli.Context) error {
 		// The info is for a single archive, where it is unusual for a hardlink to

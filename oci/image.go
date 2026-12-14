@@ -213,17 +213,9 @@ func selectPlatform(manifests []ocispec.Descriptor, platform *ocispec.Platform) 
 // fetch returns the verified content of a manifest or config. If the media type
 // of the descriptor is not known then it is set from the content.
 func fetch(ctx context.Context, src Source, desc *ocispec.Descriptor) ([]byte, error) {
-	if desc.Size > maxMetadataSize {
-		return nil, fmt.Errorf("%s is too large: %d bytes", desc.Digest, desc.Size)
-	}
-	rc, err := src.Fetch(ctx, *desc)
+	data, err := fetchMax(ctx, src, *desc, maxMetadataSize)
 	if err != nil {
 		return nil, err
-	}
-	defer rc.Close()
-	data, err := content.ReadAll(rc, *desc)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", desc.Digest, err)
 	}
 
 	// This is so for a digest that is not in the index.json of a layout.
@@ -244,6 +236,23 @@ func fetch(ctx context.Context, src Source, desc *ocispec.Descriptor) ([]byte, e
 		case manifest.Layers != nil:
 			desc.MediaType = ocispec.MediaTypeImageManifest
 		}
+	}
+	return data, nil
+}
+
+// fetchMax returns the verified content of a descriptor, if it is not too large.
+func fetchMax(ctx context.Context, src Source, desc ocispec.Descriptor, maxSize int64) ([]byte, error) {
+	if desc.Size > maxSize {
+		return nil, fmt.Errorf("%s is too large: %d bytes", desc.Digest, desc.Size)
+	}
+	rc, err := src.Fetch(ctx, desc)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	data, err := content.ReadAll(rc, desc)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", desc.Digest, err)
 	}
 	return data, nil
 }
