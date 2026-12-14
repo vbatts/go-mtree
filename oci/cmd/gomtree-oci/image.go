@@ -15,12 +15,10 @@ import (
 // imageFlags are for the commands that create specs from an image.
 func imageFlags() []cli.Flag {
 	return append([]cli.Flag{
-		&cli.StringFlag{
-			Name:    "use-keywords",
-			Aliases: []string{"k"},
-			Usage:   "Use only the specified (delimited by comma or space) keywords",
-			Value:   strings.Join(mtree.FromKeywords(oci.DefaultKeywords), ","),
-		},
+		useKeywordsFlag("Use only the specified (delimited by comma or space) keywords (default: those of the configuration file, or else " +
+			strings.Join(mtree.FromKeywords(oci.DefaultKeywords), ",") + ")"),
+		addKeywordsFlag("Add the specified keywords to the default ones, or to those of -k"),
+		removeKeywordsFlag("Remove the specified keywords, after adding those of -K. type, mode and link are always required"),
 		&cli.StringFlag{
 			Name:  "compress",
 			Usage: "How to compress the specs: none, gzip or zstd",
@@ -60,8 +58,19 @@ func createOptions(c *cli.Context) (oci.CreateOptions, error) {
 	if err != nil {
 		return oci.CreateOptions{}, err
 	}
+	changes, err := keywordFlagValues(c)
+	if err != nil {
+		return oci.CreateOptions{}, err
+	}
+	keywords, err := defaultKeywords(c)
+	if err != nil {
+		return oci.CreateOptions{}, err
+	}
+	if keywords, err = changes.apply(keywords); err != nil {
+		return oci.CreateOptions{}, err
+	}
 	return oci.CreateOptions{
-		Keywords:    mtree.ToKeywords(strings.Fields(strings.ReplaceAll(c.String("use-keywords"), ",", " "))),
+		Keywords:    keywords,
 		Compression: compression,
 		SkipRootfs:  c.Bool("layers-only"),
 		SkipLayers:  c.Bool("rootfs-only"),

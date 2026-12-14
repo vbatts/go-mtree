@@ -19,32 +19,52 @@ func readFlags() []cli.Flag {
 			Name:  "create",
 			Usage: "If the image has no specs then create them, which reads all of its layers. They are not stored",
 		},
+		addKeywordsFlag("Use specs that have the specified (delimited by comma or space) keywords as well. With --create, they are created with these if there are none"),
 	}, sourceFlags()...)
 }
 
 // readArtifact reads the specs of an image, or creates them if asked to.
 func readArtifact(c *cli.Context, name, artifactType string) (*oci.Image, *oci.Artifact, error) {
+	changes, err := keywordFlagValues(c)
+	if err != nil {
+		return nil, nil, err
+	}
+	required, err := changes.named()
+	if err != nil {
+		return nil, nil, err
+	}
 	ref, store, img, err := openNamedImage(c, name)
 	if err != nil {
 		return nil, nil, err
 	}
-	artifact, err := oci.ReadArtifact(c.Context, store, img, artifactType)
+	artifact, err := oci.ReadArtifact(c.Context, store, img, artifactType, required...)
 	if errors.Is(err, oci.ErrNoArtifact) {
 		if !c.Bool("create") {
-			return nil, nil, fmt.Errorf("%s: %w %s: add them with \"gomtree oci push\", or use --create", ref, err, img.Descriptor.Digest)
+			return nil, nil, fmt.Errorf("%s: %w (%s): add them with \"gomtree oci push\", or use --create", ref, err, img.Descriptor.Digest)
+		}
+		keywords, err := defaultKeywords(c)
+		if err != nil {
+			return nil, nil, err
+		}
+		// What -R removes is left out of the comparison, rather than of the spec.
+		keywords, err = keywordChanges{Add: mtree.FromKeywords(required)}.apply(keywords)
+		if err != nil {
+			return nil, nil, err
 		}
 		var artifacts *oci.Artifacts
 		artifacts, err = oci.Create(c.Context, img, oci.CreateOptions{
+			Keywords:    keywords,
 			Compression: oci.None,
 			SkipRootfs:  artifactType != oci.ArtifactTypeRootfs,
 			SkipLayers:  artifactType != oci.ArtifactTypeLayers,
 		})
-		if err == nil {
-			artifact = artifacts.Rootfs
-			if artifactType == oci.ArtifactTypeLayers {
-				artifact = artifacts.Layers
-			}
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", ref, err)
 		}
+		if artifactType == oci.ArtifactTypeLayers {
+			return img, artifacts.Layers, nil
+		}
+		return img, artifacts.Rootfs, nil
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", ref, err)

@@ -78,6 +78,15 @@ func TestReadArtifact(t *testing.T) {
 		assert.Equal(t, DefaultKeywords, got.Keywords())
 	}
 
+	// Having what is required comes before having the most.
+	other := push(CreateOptions{Keywords: []mtree.Keyword{"type", "link", "mode", "sha1"}}, nil)
+	got, err := ReadArtifact(t.Context(), store, img, ArtifactTypeRootfs, "sha1")
+	require.NoError(t, err)
+	assert.Equal(t, other.Rootfs.Content, got.Content)
+	_, err = ReadArtifact(t.Context(), store, img, ArtifactTypeRootfs, "sha1", "size")
+	assert.ErrorIs(t, err, ErrNoArtifact)
+	assert.ErrorContains(t, err, "sha1,size")
+
 	// A blob that is not what the manifest says is an error.
 	desc := want.Rootfs.Manifest.Layers[0]
 	require.NoError(t, os.WriteFile(l.path(desc.Digest), bytes.Repeat([]byte("x"), int(desc.Size)), 0o644))
@@ -209,6 +218,16 @@ func TestCompareRootfs(t *testing.T) {
 		"modified a sha256digest", "modified b gid uid", "modified c xattr.user.x",
 		"modified f mode sha256digest size type", "missing gone", "extra new",
 	}, deltaStrings(deltas))
+
+	deltas, keywords, err = CompareRootfs(a, b, "type", "xattrs", "sha1")
+	require.NoError(t, err)
+	assert.Equal(t, []mtree.Keyword{"type", "xattr"}, keywords)
+	assert.Equal(t, []string{"modified c xattr.user.x", "modified f type", "missing gone", "extra new"}, deltaStrings(deltas))
+	deltas, _, err = CompareRootfs(a, b, "type", "mode")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"modified f mode type", "missing gone", "extra new"}, deltaStrings(deltas))
+	_, _, err = CompareRootfs(a, b, "sha1")
+	assert.ErrorContains(t, err, "no keywords in common")
 
 	deltas, _, err = CompareRootfs(a, a)
 	require.NoError(t, err)
